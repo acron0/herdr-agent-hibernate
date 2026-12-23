@@ -1,7 +1,7 @@
 # herdr-agent-hibernate
 
 **Agent hibernation for [Herdr](https://herdr.dev)**: auto-sleep idle agent
-panes (OpenCode, Claude Code, Codex), resume the same session on focus.
+panes (OpenCode, Claude Code, Codex, omp), resume the same session on focus.
 
 ![An idle OpenCode pane is hibernated after the idle window and resumes the same conversation when focused](demo/demo.gif)
 
@@ -25,6 +25,7 @@ does not stop it. See herdrdev/herdr discussion #631.
 | OpenCode | `SIGTERM` to the agent process | `-s <id>` | `herdr integration install opencode` (lifecycle authority) |
 | Claude Code | `SIGTERM` to the agent process | `--resume <id>` | `herdr integration install claude` (session identity) |
 | Codex | `/quit` typed into the composer | `resume <id>` | `herdr integration install codex` (session identity) |
+| omp | `SIGTERM` to the agent process | `--resume <session file>` | `herdr integration install omp` (lifecycle authority) |
 
 Live-tested on Herdr 0.9.0, installed as a plugin (startup hook, idle
 watcher, focus hook, actions):
@@ -35,18 +36,21 @@ watcher, focus hook, actions):
   author). On resume, Codex may re-show first-run dialogs (update notice,
   hook trust) before the session loads; the plugin treats that as a
   successful resume, since you are looking at the pane.
+- **omp** (on Herdr 0.9.5): full watcher sleep → focus wake → conversation
+  recalled. An unsent draft is back in the composer after the resume.
 
 ### Why a signal, not `/exit`
 
 Typing an exit command goes through the composer, so any unsent draft
 becomes `<draft>/exit` and is **submitted as a real prompt**. With
-auto-approve modes, that can run tools. OpenCode and Claude Code both
+auto-approve modes, that can run tools. OpenCode, Claude Code and omp all
 handle `SIGTERM` gracefully: the session is already persisted, terminal
-modes are restored, and the draft is discarded (never executed). Codex
+modes are restored, and the draft is never executed (omp restores it on
+resume, the others discard it). Codex
 leaves the terminal's keyboard protocol enabled on any signal, so it keeps
 the typed `/quit`. **Caveat:** if you leave unsent text in a Codex composer,
 it will be submitted when the pane is slept. Exclude Codex with
-`HIBERNATE_AGENTS=opencode,claude` if that matters to you.
+`HIBERNATE_AGENTS=opencode,claude,omp` if that matters to you.
 
 ## Safety model
 
@@ -76,7 +80,7 @@ it will be submitted when the pane is slept. Exclude Codex with
 ## Install
 
 ```sh
-herdr integration install opencode   # and/or claude, codex
+herdr integration install opencode   # and/or claude, codex, omp
 herdr plugin install dalogax/herdr-agent-hibernate
 ```
 
@@ -130,7 +134,7 @@ environment (set before the server starts, then run `ensure-watcher`):
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HIBERNATE_IDLE_MINUTES` | `30` | Idle time before an unfocused pane is slept |
-| `HIBERNATE_AGENTS` | `opencode,claude,codex` | Agent kinds the plugin may sleep |
+| `HIBERNATE_AGENTS` | `opencode,claude,codex,omp` | Agent kinds the plugin may sleep |
 | `HIBERNATE_POLL_SECONDS` | `60` | Watcher poll interval |
 | `HIBERNATE_EXIT_TIMEOUT_SECONDS` | `15` | How long to wait for an agent to exit |
 | `HIBERNATE_DEBUG` | unset | Log raw focus-event payloads |
@@ -157,13 +161,13 @@ Herdr plugins run as your user without a sandbox, so here is the full list:
 
 - a detached watcher process (`node bin/hibernate.js watch-loop`) that polls
   `herdr agent list` every minute
-- `SIGTERM` sent to an idle OpenCode or Claude Code process in a pane; for
-  Codex, `/quit` typed into its composer
+- `SIGTERM` sent to an idle OpenCode, Claude Code or omp process in a pane;
+  for Codex, `/quit` typed into its composer
 - `herdr agent start … -- <resume flags>` in the same pane when you focus it
 - `ps` to confirm the process named in `watcher.pid` is really the watcher
 
 It makes no network requests and reads nothing outside Herdr's CLI output
-and its own state directory.
+and its own state directory, except to check that an omp session file exists.
 
 ## Development
 
@@ -187,10 +191,13 @@ running Herdr server. The demo GIF is reproducible; see
   new TUI boot.
 - **Resume flags**: `opencode -s <id>`, `claude --resume <id>`,
   `codex resume <id>`, the same argv Herdr's own native session restore
-  uses. If a CLI changes its syntax, it's one line in `AGENT_PROFILES` in
-  `bin/hibernate.js`.
+  uses, and `omp --resume <session file>`. If a CLI changes its syntax, it's
+  one line in `AGENT_PROFILES` in `bin/hibernate.js`.
 - **A session id is needed before sleeping.** An agent that has not been
   sent a message yet has no session, so it is never slept.
+- **omp background jobs end with the process.** omp reports `idle` once its
+  turn ends, even if a background job it started is still running. Sleeping
+  the pane stops that job, and resuming does not restart it.
 - **Upstream coordination**: if Herdr ships a native "stop process, keep
   pane" method (the missing primitive named in discussion #631), this plugin
   should switch its sleep path to use it.
@@ -198,4 +205,4 @@ running Herdr server. The demo GIF is reproducible; see
 ## License
 
 [MIT](LICENSE). Not affiliated with or endorsed by the Herdr, OpenCode,
-Claude Code or Codex projects.
+Claude Code, Codex or omp projects.

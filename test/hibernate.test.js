@@ -108,6 +108,32 @@ test("codex exits via typed /quit", () => {
   assert.equal(t.registry()["w1:p2"].kind, "codex");
 });
 
+test("omp sleeps by signal and resumes from its session file", async () => {
+  const proc = fakeAgentProcess();
+  await new Promise((r) => setTimeout(r, 200));
+  const t = setup({});
+  const session = path.join(t.dir, "session.jsonl");
+  const state = { agents: [agent({ agent: "omp", pid: proc.pid, agent_session: { value: session } })] };
+  fs.writeFileSync(t.env.FAKE_HERDR_STATE, JSON.stringify(state));
+
+  // omp reports the path before the file exists; such a session can't be resumed.
+  const early = t.run("sleep-pane", "w1:p2");
+  assert.equal(early.status, 1);
+  assert.match(early.stderr, /not saved yet/);
+  assert.equal(proc.alive(), true);
+  assert.deepEqual(t.registry(), {});
+
+  fs.writeFileSync(session, "{}\n");
+  const r = t.run("sleep-pane", "w1:p2");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(proc.alive(), false);
+  assert.ok(!t.herdr().calls.some((c) => c[1] === "prompt"));
+
+  assert.equal(t.run("resume", "w1:p2").status, 0);
+  const start = t.herdr().calls.find((c) => c[1] === "start");
+  assert.deepEqual(start.slice(3), ["--kind", "omp", "--pane", "w1:p2", "--", "--resume", session]);
+});
+
 test("sleep refuses non-idle agents and agents without a session", () => {
   for (const [over, re] of [
     [{ agent_status: "working" }, /working/],
@@ -211,6 +237,13 @@ test("legacy registry entries without kind resume as opencode", () => {
   t.run("resume", "w1:p2");
   const start = t.herdr().calls.find((c) => c[1] === "start");
   assert.deepEqual(start.slice(3, 5), ["--kind", "opencode"]);
+});
+
+test("legacy entries infer the kind from whole words in the agent name", () => {
+  const { entryKind } = require(BIN);
+  assert.equal(entryKind({ agent_name: "compiler" }), "opencode");
+  assert.equal(entryKind({ agent_name: "prompter" }), "opencode");
+  assert.equal(entryKind({ agent_name: "claude-2" }), "claude");
 });
 
 test("resume action takes the pane from plugin context", () => {
