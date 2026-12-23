@@ -3,7 +3,7 @@
  * Agent Hibernate — a Herdr plugin (v1 manifest surface).
  *
  * Emulates agent hibernation for supported agent panes (opencode, claude,
- * codex):
+ * codex, omp):
  *   sleep  : when an agent pane has been idle past the threshold (and is
  *            not focused), end the agent process cleanly so the pane drops
  *            back to its shell. Record the pane + native session id in
@@ -16,16 +16,17 @@
  *   opencode: exit SIGTERM            resume: -s <id>
  *   claude:   exit SIGTERM            resume: --resume <id>
  *   codex:    exit "/quit" (typed)    resume: resume <id>
+ *   omp:      exit SIGTERM            resume: --resume <session file>
  *
  * Why SIGTERM rather than typing /exit: `agent prompt` appends to whatever
  * is in the composer, so an unsent draft would be *submitted* as
- * "<draft>/exit" and run as a real turn. OpenCode and Claude Code both
+ * "<draft>/exit" and run as a real turn. OpenCode, Claude Code and omp all
  * handle SIGTERM gracefully (session already persisted, terminal modes
- * restored, draft discarded, never executed). Codex does not restore the
+ * restored, draft never executed). Codex does not restore the
  * terminal's keyboard protocol on any signal, so it keeps the typed /quit.
  *
- * Lifecycle caveats: opencode reports authoritative lifecycle state via its
- * integration plugin; claude and codex state comes from Herdr's screen
+ * Lifecycle caveats: opencode and omp report authoritative lifecycle state via
+ * their integration plugins; claude and codex state comes from Herdr's screen
  * manifest detection (their integrations only provide session identity).
  * State is re-checked immediately before exiting, and a blocked or working
  * pane is never slept.
@@ -91,6 +92,7 @@ const AGENT_PROFILES = {
   opencode: { exitSignal: "SIGTERM", argvResume: (id) => ["-s", id] },
   claude: { exitSignal: "SIGTERM", argvResume: (id) => ["--resume", id] },
   codex: { exitCommand: "/quit", argvResume: (id) => ["resume", id] },
+  omp: { exitSignal: "SIGTERM", argvResume: (id) => ["--resume", id] },
 };
 // HIBERNATE_AGENTS=opencode,claude restricts which kinds the plugin touches.
 const HIBERNATABLE = (process.env.HIBERNATE_AGENTS || Object.keys(AGENT_PROFILES).join(","))
@@ -275,6 +277,11 @@ function assertSleepable(paneId, { allowFocused = false } = {}) {
   if (!norm.session) {
     throw new Error(`${paneId} has no native session reference yet — send it a message first, and make sure the integration is installed (herdr integration install ${norm.kind})`);
   }
+  // omp reports its session file's path at startup but only writes the file
+  // once there is a conversation; resuming a missing file fails.
+  if (path.isAbsolute(norm.session) && !fs.existsSync(norm.session)) {
+    throw new Error(`${paneId}: session file ${norm.session} is not saved yet — send the agent a message first`);
+  }
   return norm;
 }
 
@@ -364,8 +371,9 @@ function entryKind(entry) {
   if (entry.kind && AGENT_PROFILES[entry.kind]) return entry.kind;
   // Registries written before multi-agent support have no `kind`; those
   // versions were OpenCode-only.
-  const inferred = (entry.agent_name || "opencode").toLowerCase();
-  return Object.keys(AGENT_PROFILES).find((k) => inferred.includes(k)) || "opencode";
+  // Whole words only: "compiler" is not omp.
+  const words = (entry.agent_name || "").toLowerCase().split(/[^a-z]+/);
+  return Object.keys(AGENT_PROFILES).find((k) => words.includes(k)) || "opencode";
 }
 
 function resumePane(paneId) {
